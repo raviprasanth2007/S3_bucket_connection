@@ -1,314 +1,309 @@
-
-import { useEffect, useState } from "react";
-import {
-  Upload,
-  FileText,
-  Eye,
-  RefreshCw,
-  Cloud,
-  CheckCircle,
-  Clock,
-  AlertCircle
-} from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Cloud, Moon, Radio, RefreshCw, Sun } from "lucide-react";
 
 import "./App.css";
+import ReplicationHero from "./components/ReplicationHero";
+import UploadDropzone from "./components/UploadDropzone";
+import FileExplorer from "./components/FileExplorer";
+import ReplicationModal from "./components/ReplicationModal";
+import ToastContainer from "./components/ToastContainer";
 
 const API = import.meta.env.VITE_API_URL;
 
 function App() {
+  const [theme, setTheme] = useState(() => {
+    return localStorage.getItem("cloudvault-ui-theme") || "light";
+  });
   const [files, setFiles] = useState([]);
   const [selectedFile, setSelectedFile] = useState(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
   const [uploading, setUploading] = useState(false);
-  const [message, setMessage] = useState("");
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [viewingKey, setViewingKey] = useState(null);
+  const [checkingKey, setCheckingKey] = useState(null);
+  const [inspection, setInspection] = useState(null);
+  const [autoSync, setAutoSync] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState("");
+  const [toasts, setToasts] = useState([]);
 
-  // Fetch files from S3 through Node.js
-  const fetchFiles = async () => {
-    try {
-      setLoading(true);
-
-      const response = await fetch(`${API}/api/files`);
-
-      if (!response.ok) {
-        throw new Error("Unable to fetch files");
-      }
-
-      const data = await response.json();
-
-      setFiles(data);
-
-    } catch (error) {
-      setMessage(error.message);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Load files when application starts
   useEffect(() => {
-    fetchFiles();
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("cloudvault-ui-theme", theme);
+  }, [theme]);
+
+  const dismissToast = useCallback((id) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  // Upload selected file
-  const handleUpload = async () => {
-    if (!selectedFile) {
-      setMessage("Please select a file first");
-      return;
-    }
+  const pushToast = useCallback(
+    (text, type = "info") => {
+      const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      setToasts((prev) => [...prev.slice(-3), { id, text, type }]);
+      setTimeout(() => {
+        dismissToast(id);
+      }, 4000);
+    },
+    [dismissToast]
+  );
 
-    try {
-      setUploading(true);
-      setMessage("");
-
-      const formData = new FormData();
-
-      formData.append("file", selectedFile);
-
-      const response = await fetch(
-        `${API}/api/files/upload`,
-        {
-          method: "POST",
-          body: formData
+  const fetchFiles = useCallback(
+    async ({ silent = false } = {}) => {
+      try {
+        if (!silent) setLoading(true);
+        const response = await fetch(`${API}/api/files`);
+        if (!response.ok) {
+          throw new Error("Unable to fetch files from backend");
         }
-      );
-
-      const result = await response.json();
-
-      if (!response.ok) {
-        throw new Error(result.message);
+        const data = await response.json();
+        setFiles(Array.isArray(data) ? data : []);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          })
+        );
+      } catch (error) {
+        if (!silent) {
+          pushToast(error.message || "Failed to load files", "error");
+        }
+      } finally {
+        if (!silent) setLoading(false);
       }
+    },
+    [pushToast]
+  );
 
-      setMessage("File uploaded successfully!");
+  useEffect(() => {
+    let active = true;
 
-      setSelectedFile(null);
+    const loadInitialFiles = async () => {
+      try {
+        const response = await fetch(`${API}/api/files`);
+        if (!response.ok) {
+          throw new Error("Unable to fetch files from backend");
+        }
+        const data = await response.json();
+        if (!active) return;
+        setFiles(Array.isArray(data) ? data : []);
+        setLastSyncedAt(
+          new Date().toLocaleTimeString([], {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit"
+          })
+        );
+      } catch (error) {
+        if (active) {
+          pushToast(error.message || "Failed to load files", "error");
+        }
+      } finally {
+        if (active) {
+          setLoading(false);
+        }
+      }
+    };
 
-      document.getElementById("fileInput").value = "";
+    loadInitialFiles();
 
-      await fetchFiles();
+    return () => {
+      active = false;
+    };
+  }, [pushToast]);
 
-    } catch (error) {
-      setMessage(error.message);
-    } finally {
+  useEffect(() => {
+    if (!autoSync) return undefined;
+    const timer = setInterval(() => {
+      fetchFiles({ silent: true });
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [autoSync, fetchFiles]);
+
+  const handleUpload = () => {
+    if (!selectedFile || uploading) return;
+
+    setUploading(true);
+    setUploadProgress(0);
+
+    const formData = new FormData();
+    formData.append("file", selectedFile);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `${API}/api/files/upload`);
+
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable) {
+        const percent = Math.round((event.loaded / event.total) * 100);
+        setUploadProgress(percent);
+      }
+    };
+
+    xhr.onload = async () => {
+      try {
+        const result = JSON.parse(xhr.responseText || "{}");
+        if (xhr.status < 200 || xhr.status >= 300) {
+          throw new Error(result.message || "File upload failed");
+        }
+
+        pushToast(`Uploaded "${selectedFile.name}"`, "success");
+        setSelectedFile(null);
+        const inputEl = document.getElementById("fileInput");
+        if (inputEl) inputEl.value = "";
+        await fetchFiles();
+      } catch (error) {
+        pushToast(error.message || "File upload failed", "error");
+      } finally {
+        setUploading(false);
+        setUploadProgress(0);
+      }
+    };
+
+    xhr.onerror = () => {
+      pushToast("Network error during upload", "error");
       setUploading(false);
-    }
+      setUploadProgress(0);
+    };
+
+    xhr.send(formData);
   };
 
-  // Open file using a temporary URL
   const handleView = async (key) => {
     try {
+      setViewingKey(key);
       const response = await fetch(
         `${API}/api/files/view?key=${encodeURIComponent(key)}`
       );
-
       const result = await response.json();
-
       if (!response.ok) {
-        throw new Error(result.message);
+        throw new Error(result.message || "Unable to open file");
       }
-
       window.open(result.url, "_blank", "noopener,noreferrer");
-
     } catch (error) {
-      setMessage(error.message);
+      pushToast(error.message || "Could not open file", "error");
+    } finally {
+      setViewingKey(null);
     }
   };
 
-  // Display replication status
-  const getStatus = (status) => {
-    if (status === "COMPLETED") {
-      return (
-        <span className="status completed">
-          <CheckCircle size={15} /> Replicated
-        </span>
+  const handleCheckStatus = async (key) => {
+    try {
+      setCheckingKey(key);
+      const response = await fetch(
+        `${API}/api/files/status?key=${encodeURIComponent(key)}`
       );
+      const result = await response.json();
+      if (!response.ok) {
+        throw new Error(result.message || "Could not inspect replication");
+      }
+      setInspection(result);
+    } catch (error) {
+      pushToast(error.message || "Replication check failed", "error");
+    } finally {
+      setCheckingKey(null);
     }
-
-    if (status === "PENDING") {
-      return (
-        <span className="status pending">
-          <Clock size={15} /> Pending
-        </span>
-      );
-    }
-
-    if (status === "FAILED") {
-      return (
-        <span className="status failed">
-          <AlertCircle size={15} /> Failed
-        </span>
-      );
-    }
-
-    return (
-      <span className="status unknown">
-        <Clock size={15} /> Checking
-      </span>
-    );
-  };
-
-  const formatSize = (bytes) => {
-    if (bytes < 1024) return `${bytes} B`;
-    if (bytes < 1024 * 1024) {
-      return `${(bytes / 1024).toFixed(2)} KB`;
-    }
-    return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
   };
 
   return (
-    <div className="app">
-
-      <header className="header">
-        <div className="brand">
-          <Cloud size={30} />
-          <div>
-            <h2>CloudVault</h2>
-            <p>S3 Cross Region Replication</p>
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand-group">
+            <div className="brand-mark">
+              <Cloud size={18} />
+            </div>
+            <div className="brand-text">
+              <h2 className="brand-title">CloudVault</h2>
+              <span className="brand-divider">/</span>
+              <p className="brand-subtitle">S3 Replication</p>
+            </div>
           </div>
-        </div>
 
-        <div className="region">
-          <span>Source: Mumbai</span>
-          <span>Destination: US East</span>
+          <div className="topbar-actions">
+            <span className="region-chip">ap-south-1 → ap-southeast-1</span>
+
+            <button
+              type="button"
+              className={`btn-outline ${autoSync ? "active" : ""}`}
+              onClick={() => {
+                setAutoSync((prev) => {
+                  const next = !prev;
+                  pushToast(
+                    next ? "Auto-sync enabled (every 8s)" : "Auto-sync paused",
+                    "info"
+                  );
+                  return next;
+                });
+              }}
+              title="Automatically refresh replication status every 8 seconds"
+            >
+              <Radio size={14} className={autoSync ? "spin" : ""} />
+              {autoSync ? "Auto-sync on" : "Auto-sync"}
+            </button>
+
+            <button
+              type="button"
+              className="btn-outline"
+              onClick={() => fetchFiles()}
+              disabled={loading}
+            >
+              <RefreshCw size={14} className={loading ? "spin" : ""} />
+              Refresh
+            </button>
+
+            <button
+              type="button"
+              className="btn-outline btn-icon"
+              onClick={() =>
+                setTheme((prev) => (prev === "light" ? "dark" : "light"))
+              }
+              title={`Switch to ${theme === "light" ? "dark" : "light"} mode`}
+              aria-label="Toggle theme"
+            >
+              {theme === "light" ? <Moon size={15} /> : <Sun size={15} />}
+            </button>
+          </div>
         </div>
       </header>
 
-      <main className="container">
+      <main className="main-container">
+        <ReplicationHero
+          files={files}
+          lastSyncedAt={lastSyncedAt}
+          autoSync={autoSync}
+        />
 
-        <section className="welcome">
-          <div>
-            <h1>My File Storage</h1>
-            <p>
-              Upload files and watch AWS automatically
-              replicate them across regions.
-            </p>
-          </div>
+        <UploadDropzone
+          selectedFile={selectedFile}
+          onSelectFile={setSelectedFile}
+          onUpload={handleUpload}
+          uploading={uploading}
+          uploadProgress={uploadProgress}
+          onValidationError={(msg) => pushToast(msg, "error")}
+        />
 
-          <button
-            className="refresh"
-            onClick={fetchFiles}
-            disabled={loading}
-          >
-            <RefreshCw size={17} />
-            Refresh
-          </button>
-        </section>
-
-        <section className="upload-card">
-
-          <Upload size={35} />
-
-          <h2>Upload your file</h2>
-
-          <p>
-            Select a file to store it in Amazon S3 Mumbai.
-          </p>
-
-          <input
-            id="fileInput"
-            type="file"
-            onChange={(e) =>
-              setSelectedFile(e.target.files[0] || null)
-            }
-          />
-
-          {selectedFile && (
-            <p className="selected">
-              Selected: {selectedFile.name}
-            </p>
-          )}
-
-          <button
-            className="upload-button"
-            onClick={handleUpload}
-            disabled={uploading || !selectedFile}
-          >
-            <Upload size={18} />
-            {uploading ? "Uploading..." : "Upload File"}
-          </button>
-
-        </section>
-
-        {message && (
-          <div className="message">
-            {message}
-          </div>
-        )}
-
-        <section className="files-section">
-
-          <div className="section-heading">
-            <div>
-              <h2>Stored Files</h2>
-              <p>{files.length} files in Mumbai</p>
-            </div>
-          </div>
-
-          {loading ? (
-            <p>Loading files...</p>
-          ) : files.length === 0 ? (
-            <div className="empty">
-              <FileText size={40} />
-              <p>No files uploaded yet.</p>
-            </div>
-          ) : (
-
-            <div className="table-wrapper">
-
-              <table>
-                <thead>
-                  <tr>
-                    <th>File</th>
-                    <th>Size</th>
-                    <th>Replication</th>
-                    <th>Action</th>
-                  </tr>
-                </thead>
-
-                <tbody>
-                  {files.map((file) => (
-                    <tr key={file.key}>
-
-                      <td>
-                        <div className="file-name">
-                          <FileText size={20} />
-                          <span>{file.key}</span>
-                        </div>
-                      </td>
-
-                      <td>
-                        {formatSize(file.size)}
-                      </td>
-
-                      <td>
-                        {getStatus(file.replicationStatus)}
-                      </td>
-
-                      <td>
-                        <button
-                          className="view-button"
-                          onClick={() => handleView(file.key)}
-                        >
-                          <Eye size={16} />
-                          View
-                        </button>
-                      </td>
-
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-
-            </div>
-
-          )}
-
-        </section>
-
-        <footer>
-          Powered by Amazon S3 Cross-Region Replication
-        </footer>
-
+        <FileExplorer
+          files={files}
+          loading={loading}
+          viewingKey={viewingKey}
+          checkingKey={checkingKey}
+          onView={handleView}
+          onCheckStatus={handleCheckStatus}
+        />
       </main>
+
+      <footer className="app-footer">
+        <span>CloudVault · Amazon S3 Cross-Region Replication</span>
+        <span>Source: ap-south-1 · Destination: ap-southeast-1</span>
+      </footer>
+
+      <ReplicationModal
+        inspection={inspection}
+        onClose={() => setInspection(null)}
+        onRecheck={handleCheckStatus}
+        rechecking={Boolean(inspection && checkingKey === inspection.key)}
+      />
+
+      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
     </div>
   );
 }
